@@ -98,3 +98,15 @@ export function inSendingHours(now: Date = new Date(), timeZone: string = APP_TI
   const hour = zoned.getHours();
   return day >= 1 && day <= 5 && hour >= SENDING_HOURS.startHour && hour < SENDING_HOURS.endHour;
 }
+
+const MAX_AHEAD_MS = 60 * 24 * 60 * 60 * 1000;
+
+/** Validate an exact send time: in the future and at most 60 days ahead. */
+export function parseExactTime(at: string | undefined, now: Date = new Date()): Date | string {
+  if (!at) return "Provide 'at' as an ISO date-time.";
+  const when = new Date(at);
+  if (Number.isNaN(when.getTime())) return "Invalid 'at' date-time.";
+  if (when.getTime() <= now.getTime()) return "'at' must be in the future.";
+  if (when.getTime() - now.getTime() > MAX_AHEAD_MS) return "'at' must be within 60 days.";
+  return when;
+}
