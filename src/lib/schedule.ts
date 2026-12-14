@@ -83,3 +83,18 @@ export function inSendWindow(now: Date = new Date()): boolean {
 export function isDue(scheduledFor: Date | null | undefined, now: Date = new Date()): boolean {
   return !scheduledFor || scheduledFor.getTime() <= now.getTime();
 }
+
+/** Hours when automatic sequence emails may go out (recipient's working day). */
+export const SENDING_HOURS = { startHour: 9, endHour: 17 } as const;
+
+/**
+ * Is `now` a weekday between 09:00 and 17:00 in `timeZone`? Used for
+ * "Send sequences automatically": set the timezone in Settings to your
+ * prospects' (e.g. Europe/London) so emails arrive in their working day.
+ */
+export function inSendingHours(now: Date = new Date(), timeZone: string = APP_TIMEZONE): boolean {
+  const zoned = toZonedTime(now, timeZone);
+  const day = zoned.getDay();
+  const hour = zoned.getHours();
+  return day >= 1 && day <= 5 && hour >= SENDING_HOURS.startHour && hour < SENDING_HOURS.endHour;
+}

@@ -19,6 +19,8 @@ export const SETTING_KEYS = {
   imapLastSync: "imap_last_sync",
   /** JSON { html, text, source, updatedAt } — added to every outgoing email. */
   emailSignature: "email_signature",
+  /** "1" = the scheduled job sends due sequence steps on its own (weekdays 9-17). */
+  autoSendSequences: "auto_send_sequences",
 } as const;
 
 export type ProviderKeyName = "millionverifier" | "zerobounce";
@@ -76,4 +78,9 @@ export async function getDailySendLimit(): Promise<number> {
   const raw = await getPlainSetting(SETTING_KEYS.dailySendLimit, "50");
   const n = Number.parseInt(raw, 10);
   return Number.isFinite(n) && n > 0 ? Math.min(n, 500) : 50;
+}
+
+/** "Send sequences automatically" (Settings). Off by default. */
+export async function getAutoSendSequences(): Promise<boolean> {
+  return (await getPlainSetting(SETTING_KEYS.autoSendSequences, "0")) === "1";
 }

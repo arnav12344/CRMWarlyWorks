@@ -6,6 +6,7 @@ import {
   saveSetting,
   getPlainSetting,
   getDailySendLimit,
+  getAutoSendSequences,
   maskKey,
 } from "@/lib/verify/settings";
 
@@ -20,6 +21,7 @@ async function snapshot() {
     zerobounce: { configured: Boolean(keys.zerobounce), masked: maskKey(keys.zerobounce) },
     timezone: await getPlainSetting(SETTING_KEYS.timezone, DEFAULT_TIMEZONE),
     dailySendLimit: await getDailySendLimit(),
+    autoSendSequences: await getAutoSendSequences(),
   };
 }
 
@@ -37,6 +39,7 @@ const bodySchema = z.object({
   zerobounceKey: z.string().optional(),
   timezone: z.string().optional(),
   dailySendLimit: z.number().int().min(1).max(500).optional(),
+  autoSendSequences: z.boolean().optional(),
 });
 
 export async function POST(request: Request) {
@@ -44,12 +47,15 @@ export async function POST(request: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid settings payload." }, { status: 400 });
   }
-  const { millionverifierKey, zerobounceKey, timezone, dailySendLimit } = parsed.data;
+  const { millionverifierKey, zerobounceKey, timezone, dailySendLimit, autoSendSequences } = parsed.data;
 
   if (millionverifierKey !== undefined) await saveSetting(SETTING_KEYS.millionverifier, millionverifierKey);
   if (zerobounceKey !== undefined) await saveSetting(SETTING_KEYS.zerobounce, zerobounceKey);
   if (timezone?.trim()) await saveSetting(SETTING_KEYS.timezone, timezone.trim());
   if (dailySendLimit !== undefined) await saveSetting(SETTING_KEYS.dailySendLimit, String(dailySendLimit));
+  if (autoSendSequences !== undefined) {
+    await saveSetting(SETTING_KEYS.autoSendSequences, autoSendSequences ? "1" : "0");
+  }
 
   return NextResponse.json({ ok: true, ...(await snapshot()) });
 }

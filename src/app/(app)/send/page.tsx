@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { countSentToday } from "@/lib/outreach";
 import { getDailySendLimit } from "@/lib/verify/settings";
 import { readMailConfig } from "@/lib/mail/config";
+import { isSendingConfigured } from "@/lib/mail/mailboxes";
 import { getSignature } from "@/lib/mail/signatureStore";
 import { SendWorkspace } from "./SendWorkspace";
 import { LogSentEmailDialog } from "@/components/LogSentEmailDialog";
@@ -68,13 +69,13 @@ export default async function SendPage({
       <PageHeader
         eyebrow="Step 3 of 4"
         title="Write & send"
-        description="Pick leads, choose a template or sequence, preview every personalized email, then send. Nothing goes out until you click Send. Sent one from Gmail yourself? Log it so replies and follow-ups are tracked."
+        description="Pick leads, choose a template or sequence, preview every personalized email, then send. Nothing goes out until you click Send (unless you turn on automatic sequences in Settings). Sent one from your mail app yourself? Log it so replies and follow-ups are tracked."
         actions={<LogSentEmailDialog stages={stages.map((s) => ({ id: s.id, name: s.name }))} size="lg" />}
       />
       <SendWorkspace
         initialTab={params.tab === "new" || (queue.length === 0 && params.tab !== "ready") ? "new" : "ready"}
         preselectContactId={params.contactId ?? null}
-        mailConfigured={readMailConfig() !== null}
+        mailConfigured={await isSendingConfigured(prisma, readMailConfig() !== null)}
         sentToday={sentToday}
         dailyLimit={dailyLimit}
         signatureText={signature?.text ?? null}

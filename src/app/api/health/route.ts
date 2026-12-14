@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { readMailConfig } from "@/lib/mail/config";
+import { isSendingConfigured } from "@/lib/mail/mailboxes";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ export async function GET() {
     db = "error";
   }
   return NextResponse.json(
-    { db, mailConfigured: readMailConfig() !== null },
+    { db, mailConfigured: await isSendingConfigured(prisma, readMailConfig() !== null) },
     { status: db === "ok" ? 200 : 503 }
   );
 }

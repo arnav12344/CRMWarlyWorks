@@ -32,6 +32,7 @@ import { normalizeEmail } from "./email";
 import { dayRange } from "./time";
 import { SEED_STAGE_NAME_BY_ROLE, type StageRole } from "./stageRoles";
 import type { Mailer } from "./mail/mailer";
+import { chooseMailbox, countSentTodayByMailbox, lastSenderFor, type MailerPool } from "./mail/mailboxes";
 import { findPlaceholders } from "./placeholders";
 import { buildEmailContent, replySubject, type QuotedMessage, type Signature } from "./mail/compose";
 
@@ -98,6 +99,10 @@ export type SendFailureCode =
   | "sequence_stopped"
   | "not_configured"
   | "daily_limit"
+  /** The contact's mailbox is at its own daily cap (it waits for tomorrow). */
+  | "mailbox_limit"
+  /** The contact's thread was sent from a mailbox that is paused or removed. */
+  | "mailbox_unavailable"
   | "in_progress"
   | "scheduled"
   | "waiting_parent"
@@ -111,10 +116,18 @@ export interface SendResult {
   followUpIds?: string[];
   sentToday?: number;
   dailyLimit?: number;
+  /** The mailbox it went out from. */
+  fromAddress?: string;
 }
 
 export interface SendOptions {
+  /** Single sender (the original env-configured Gmail). Used when `pool` is empty. */
   mailer: Mailer | null;
+  /**
+   * Sending mailboxes from Settings → Mailboxes. When set, each email goes
+   * from the contact's existing mailbox, or the least-used one under its cap.
+   */
+  pool?: MailerPool | null;
   now?: Date;
   timeZone?: string;
   dailyLimit?: number;
@@ -282,8 +295,9 @@ export async function sendMessage(db: Db, messageId: string, opts: SendOptions):
     }
   }
 
-  if (!opts.mailer) {
-    return fail("not_configured", "Email not connected — add GMAIL_USER and GMAIL_APP_PASSWORD.");
+  const usePool = !!opts.pool && opts.pool.size > 0;
+  if (!usePool && !opts.mailer) {
+    return fail("not_configured", "No mailbox connected — add one in Settings → Mailboxes.");
   }
 
   const sentToday = await countSentToday(db, now, timeZone);
@@ -294,6 +308,23 @@ export async function sendMessage(db: Db, messageId: string, opts: SendOptions):
     });
   }
 
+  // Pick the sending mailbox: the one this contact already hears from, else the
+  // least-used active mailbox that is under its own daily cap.
+  let mailer: Mailer;
+  if (usePool) {
+    const pool = opts.pool as MailerPool;
+    const sticky =
+      thread.kind === "reply" && thread.target.fromAddress
+        ? thread.target.fromAddress.toLowerCase()
+        : await lastSenderFor(db, contact.id);
+    const counts = await countSentTodayByMailbox(db, pool.addresses(), now, timeZone);
+    const choice = chooseMailbox(pool, sticky, thread.kind === "reply", counts);
+    if (!choice.ok) return fail(choice.code, choice.reason, { sentToday, dailyLimit });
+    mailer = choice.entry.mailer;
+  } else {
+    mailer = opts.mailer as Mailer;
+  }
+
   // Atomic claim: only one caller can move it into "sending".
   const claim = await db.emailMessage.updateMany({
     where: { id: messageId, status: { in: [...SENDABLE_STATUSES] } },
@@ -301,7 +332,6 @@ export async function sendMessage(db: Db, messageId: string, opts: SendOptions):
   });
   if (claim.count === 0) return fail("in_progress", "This email is already being sent.");
 
-  const mailer = opts.mailer;
   const reply = thread.kind === "reply" ? thread : null;
   const quoted: QuotedMessage[] = (reply?.chain ?? [])
     .filter((m) => (m.body ?? "").trim())
@@ -401,7 +431,7 @@ export async function sendMessage(db: Db, messageId: string, opts: SendOptions):
     }
   }
 
-  return { ok: true, messageId, followUpIds, sentToday: sentToday + 1, dailyLimit };
+  return { ok: true, messageId, followUpIds, sentToday: sentToday + 1, dailyLimit, fromAddress: mailer.fromAddress };
 }
 
 export interface ReleaseResult {
@@ -423,11 +453,18 @@ export async function releaseScheduled(
   db: Db,
   opts: {
     mailer: Mailer | null;
+    pool?: MailerPool | null;
     now?: Date;
     timeZone?: string;
     dailyLimit?: number;
     max?: number;
     includeWindow?: boolean;
+    /**
+     * Also send sequence steps that are waiting in Ready to send with no
+     * scheduled time (the "Send sequences automatically" setting, applied
+     * during sending hours only).
+     */
+    autoSequence?: boolean;
     signature?: Signature | null;
   }
 ): Promise<ReleaseResult> {
@@ -436,11 +473,13 @@ export async function releaseScheduled(
   const dailyLimit = opts.dailyLimit ?? DEFAULT_DAILY_SEND_LIMIT;
   const max = opts.max ?? 15;
   const result: ReleaseResult = { attempted: 0, sent: 0, failed: 0, blocked: 0, hitLimit: false };
-  if (!opts.mailer) return result;
+  if (!opts.mailer && !(opts.pool && opts.pool.size > 0)) return result;
 
   const orConditions: Prisma.EmailMessageWhereInput[] = [{ scheduledFor: { lte: now } }];
   // During the weekly window, also flush anything explicitly parked for it.
   if (opts.includeWindow) orConditions.push({ scheduledFor: null });
+  // Automatic sequences: send due sequence steps without waiting for a click.
+  else if (opts.autoSequence) orConditions.push({ scheduledFor: null, sequenceEnrollmentId: { not: null } });
 
   const due = await db.emailMessage.findMany({
     where: {
@@ -466,6 +505,7 @@ export async function releaseScheduled(
     result.attempted += 1;
     const res = await sendMessage(db, m.id, {
       mailer: opts.mailer,
+      pool: opts.pool,
       now,
       timeZone,
       dailyLimit,
@@ -485,7 +525,14 @@ export async function releaseScheduled(
         where: { id: m.id, status: { in: ["queued", "approved"] } },
         data: { status: "failed", error: res.reason ?? "Not sent: a field is missing." },
       });
-    } else if (res.code !== "scheduled" && res.code !== "waiting_parent") result.failed += 1;
+    } else if (
+      res.code !== "scheduled" &&
+      res.code !== "waiting_parent" &&
+      // Waits for its own mailbox (tomorrow, or once it's turned back on).
+      res.code !== "mailbox_limit" &&
+      res.code !== "mailbox_unavailable"
+    )
+      result.failed += 1;
   }
   return result;
 }

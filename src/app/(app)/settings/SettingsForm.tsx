@@ -20,6 +20,7 @@ export interface SettingsInitial {
   zerobounce: KeyState;
   timezone: string;
   dailySendLimit: number;
+  autoSendSequences: boolean;
 }
 
 const TIMEZONES = [
@@ -34,12 +35,21 @@ const TIMEZONES = [
   "UTC",
 ];
 
-export function SettingsForm({ initial, afterMail }: { initial: SettingsInitial; afterMail?: React.ReactNode }) {
+export function SettingsForm({
+  initial,
+  afterMail,
+  beforeMail,
+}: {
+  initial: SettingsInitial;
+  afterMail?: React.ReactNode;
+  beforeMail?: React.ReactNode;
+}) {
   const router = useRouter();
   const [mvKey, setMvKey] = React.useState("");
   const [zbKey, setZbKey] = React.useState("");
   const [timezone, setTimezone] = React.useState(initial.timezone);
   const [limit, setLimit] = React.useState(String(initial.dailySendLimit));
+  const [autoSend, setAutoSend] = React.useState(initial.autoSendSequences);
   const [saving, setSaving] = React.useState(false);
   const [saved, setSaved] = React.useState(false);
   const [testing, setTesting] = React.useState(false);
@@ -49,7 +59,7 @@ export function SettingsForm({ initial, afterMail }: { initial: SettingsInitial;
     setSaving(true);
     setSaved(false);
     try {
-      const body: Record<string, string | number> = { timezone };
+      const body: Record<string, string | number | boolean> = { timezone, autoSendSequences: autoSend };
       const n = Number.parseInt(limit, 10);
       if (Number.isFinite(n) && n > 0) body.dailySendLimit = Math.min(n, 500);
       // Only send key fields the user typed; blank fields keep the stored key.
@@ -84,15 +94,17 @@ export function SettingsForm({ initial, afterMail }: { initial: SettingsInitial;
 
   return (
     <div className="space-y-6">
+      {beforeMail}
+
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <Mail className="h-4 w-4 text-brand-900" aria-hidden /> Email account
+            <Mail className="h-4 w-4 text-brand-900" aria-hidden /> Original Gmail account (optional)
             {initial.mail.configured ? <Badge tone="success">Connected</Badge> : <Badge tone="danger">Not connected</Badge>}
           </CardTitle>
           <CardDescription>
-            Emails go out through Gmail as your alias. Replies to the alias (forwarded by Cloudflare Email Routing) are
-            read from the same inbox. Credentials live in server environment variables, never in the database.
+            Used only when no mailbox above is active. Replies to it are still read. Credentials live in server
+            environment variables, never in the database.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -145,7 +157,8 @@ export function SettingsForm({ initial, afterMail }: { initial: SettingsInitial;
             <Gauge className="h-4 w-4 text-brand-900" aria-hidden /> Sending limit
           </CardTitle>
           <CardDescription>
-            Maximum emails per day (Singapore time). 50 is a safe pace for a personal Gmail doing cold outreach.
+            Total emails per day across all mailboxes (each mailbox also has its own limit above), and whether
+            sequences send on their own.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 sm:grid-cols-2">
@@ -164,6 +177,20 @@ export function SettingsForm({ initial, afterMail }: { initial: SettingsInitial;
                 </option>
               ))}
             </Select>
+          </label>
+          <label className="flex items-start gap-2 text-sm text-gray-800 sm:col-span-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={autoSend}
+              onChange={(e) => setAutoSend(e.target.checked)}
+            />
+            <span>
+              <span className="font-medium">Send sequences automatically.</span> Due sequence emails go out on their own,
+              about one per mailbox every 10 minutes, on weekdays 09:00–17:00 in the timezone above (set it to your
+              prospects&apos;, e.g. Europe/London). Replies, bounces and opt-outs still stop a sequence. Off = they wait in
+              Ready to send for you to click Send.
+            </span>
           </label>
         </CardContent>
       </Card>
