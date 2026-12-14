@@ -22,7 +22,8 @@ Everything else (contacts, sequences & templates, analytics, settings) lives und
 | **Database** | Supabase Postgres via Prisma. Row Level Security is enabled on every table so Supabase's public Data API can't read them; the app connects as the table owner. |
 | **Sending** | Gmail SMTP, logged in as `GMAIL_USER`, From: `MAIL_FROM_ADDRESS` (a verified Gmail "Send mail as" alias). Gmail keeps a copy in Sent. |
 | **Replies** | Cloudflare Email Routing forwards mail for a@warlyworks.com into the Gmail inbox. The app reads new INBOX messages over IMAP and classifies them: reply, bounce, opt-out ("unsubscribe"), auto-reply, or unrelated. |
-| **Follow-ups** | Sequence steps are drafted into **Ready to send** when due (business days, Singapore time). Nothing is sent automatically — you always click Send. |
+| **Follow-ups** | Sequence steps are drafted into **Ready to send** when due (business days, Singapore time). Every follow-up (sequence steps after the first, write-your-own follow-ups, "reply to my last email") is sent as a **reply in the same thread**: `Re: <first subject>`, `In-Reply-To`/`References` headers, earlier emails quoted underneath. |
+| **Signature** | Gmail doesn't add your signature to SMTP mail, so the app appends it. Settings → Email signature → **Import from Gmail** reads it from a recent email you sent from Gmail on the web (IMAP, Sent folder), or type a plain one. |
 
 ### Send safety checks (`src/lib/outreach.ts → sendMessage`)
 
@@ -30,14 +31,40 @@ A message is only sent when **all** of these pass: not already sent/replied/boun
 contact has an email and isn't suppressed, not a reserved demo domain, no
 unfilled merge fields (`[firstName?]`), its sequence hasn't been stopped, the
 **daily limit** (default 50/day, Singapore time) isn't reached, and Gmail is
-configured. The message is claimed atomically first so a double click can't send
-twice. Every email gets an opt-out line and a `List-Unsubscribe` header.
+configured, and — for a follow-up — its first email has already gone out. The
+message is claimed atomically first so a double click can't send twice. Emails
+carry no opt-out footer or `List-Unsubscribe` header (they read like a normal
+personal email); a reply such as "unsubscribe" or "remove me" still suppresses
+the contact automatically.
 
 ### Personalization
 
 Templates use `{{firstName}}`, `{{orgName}}`, `{{city}}`, `{{title}}`,
 `{{contactType}}` and snippets `{{snippet:Label}}`. Add a fallback with a pipe:
 `{{firstName|there}}` → "Hi there" when a lead (like info@school) has no name.
+
+## Mailboxes (Settings → Mailboxes)
+
+Outreach can be sent from several mailboxes on any host (Spacemail, Zoho,
+Google Workspace…) instead of the single Gmail account above.
+
+- **Add each mailbox** with its SMTP/IMAP server, password (encrypted at rest
+  with `APP_ENCRYPTION_KEY`) and its own **emails per day** limit. Defaults are
+  Spacemail's (`mail.spacemail.com`, SMTP 465 / IMAP 993, SSL) and 10 a day.
+  Use **Test** to check the IMAP login and send a test email to the mailbox.
+- **Who sends what:** a new contact gets the active mailbox with the fewest
+  sends today that is under its limit. Everyone keeps hearing from the same
+  mailbox for the whole thread; if it is paused or at its limit, their email
+  waits instead of switching sender. The overall daily limit still applies.
+- **Replies** are read from every mailbox over IMAP, least recently checked
+  first, as many as fit in each 10-minute tick.
+- **Send sequences automatically** (Settings → Sending limit): when on, due
+  sequence emails go out without clicking Send, about one per mailbox per tick,
+  on weekdays 09:00–17:00 in the Settings timezone. Replies, bounces and
+  opt-outs still stop a sequence. Off (default) = they wait in Ready to send.
+- The Gmail env vars are now optional; they are used only when no mailbox is
+  active. Migration: `prisma/migrations/20261214000000_mailboxes` (run
+  `npm run db:migrate` against production before deploying).
 
 ---
 

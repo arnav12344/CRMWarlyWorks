@@ -3,10 +3,12 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { resolveContact } from "@/lib/contactResolve";
 import { isEmailSuppressed } from "@/lib/outreach";
-import { scheduleFollowUpEmails, validateFollowUps, type FollowUpInput } from "@/lib/followupPlan";
+import { personalizePlan, scheduleFollowUpEmails, validateFollowUps, type FollowUpInput } from "@/lib/followupPlan";
+import { contactMergeContext } from "@/lib/merge";
 import { resolveSchedule } from "@/lib/schedule";
 import { readMailConfig } from "@/lib/mail/config";
 import { normalizeEmail } from "@/lib/email";
+import { replySubject } from "@/lib/mail/compose";
 
 export const runtime = "nodejs";
 
@@ -32,13 +34,15 @@ const schema = z
     followUps: z
       .array(
         z.object({
-          subject: z.string().max(300),
+          subject: z.string().max(300).optional(),
           body: z.string().max(20000),
           when: whenSchema,
         })
       )
       .max(10)
       .default([]),
+    /** Send the first email as a reply in the thread of your last email to this contact. */
+    replyToLast: z.boolean().optional(),
   })
   .refine((v) => v.contactId || v.email, { message: "Provide a contact or an email address." });
 
@@ -88,26 +92,57 @@ export async function POST(request: Request) {
 
   const scheduledFor = resolveSchedule(d.firstSchedule.kind, now, d.firstSchedule.todayTime);
 
+  // Fill this lead's fields ({{firstName|there}}, {{orgName}}, snippets) into the
+  // first email and every follow-up. Anything this lead has no value for stays
+  // visible as [field?], and sendMessage won't send it until it's fixed.
+  const [withOrg, snippets] = await Promise.all([
+    prisma.contact.findUnique({
+      where: { id: contact.id },
+      include: {
+        organization: { select: { name: true, city: true, country: true, contactType: { select: { name: true } } } },
+      },
+    }),
+    prisma.snippet.findMany({ select: { label: true, body: true } }),
+  ]);
+  const plan = personalizePlan({
+    first: d.first,
+    followUps,
+    context: contactMergeContext({ ...(withOrg ?? contact), email: to }),
+    snippets,
+  });
+
+  // Optionally continue the thread of the last email you sent this contact.
+  const lastSent = d.replyToLast
+    ? await prisma.emailMessage.findFirst({
+        where: { contactId: contact.id, direction: "outbound", sentAt: { not: null } },
+        orderBy: { sentAt: "desc" },
+        select: { id: true, subject: true },
+      })
+    : null;
+  const firstSubject = lastSent ? replySubject(lastSent.subject) : plan.first.subject.trim();
+
   // Create the first email in Ready to send (never sent here).
   const first = await prisma.emailMessage.create({
     data: {
       contactId: contact.id,
       direction: "outbound",
       status: "queued",
-      subject: d.first.subject.trim(),
-      body: d.first.body,
+      subject: firstSubject,
+      body: plan.first.body,
       toAddress: to,
       fromAddress: readMailConfig()?.fromAddress ?? null,
       scheduledFor,
+      parentMessageId: lastSent?.id ?? null,
     },
   });
 
   // Schedule the write-your-own follow-ups against that first email.
   const fuResult = await scheduleFollowUpEmails(prisma, {
     firstMessageId: first.id,
+    firstSubject,
     contactId: contact.id,
     toAddress: to,
-    followUps,
+    followUps: plan.followUps,
     now,
   });
   if (!fuResult.ok) {
@@ -122,8 +157,8 @@ export async function POST(request: Request) {
       type: "email_queued",
       summary:
         followUps.length > 0
-          ? `Queued an email + ${followUps.length} follow-up${followUps.length === 1 ? "" : "s"}: ${d.first.subject.trim()}`
-          : `Added to Ready to send: ${d.first.subject.trim()}`,
+          ? `Queued an email + ${followUps.length} follow-up${followUps.length === 1 ? "" : "s"}: ${firstSubject}`
+          : `Added to Ready to send: ${firstSubject}`,
       meta: JSON.stringify({ firstMessageId: first.id, followUpCount: followUps.length }),
     },
   });
@@ -135,5 +170,7 @@ export async function POST(request: Request) {
     followUpCount: fuResult.createdIds.length,
     createdContact: resolved.createdContact,
     scheduledFor: scheduledFor ? scheduledFor.toISOString() : null,
+    // Saved, but these won't send until the missing fields are filled in.
+    needsFixing: plan.unfilled,
   });
 }

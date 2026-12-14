@@ -3,8 +3,10 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { approveMessage, rejectMessage, sendMessage } from "@/lib/outreach";
 import { getMailer } from "@/lib/mail/mailer";
+import { loadMailerPool } from "@/lib/mail/mailboxes";
 import { getDailySendLimit, getPlainSetting, SETTING_KEYS } from "@/lib/verify/settings";
 import { APP_TIMEZONE } from "@/lib/reminders";
+import { getSignature } from "@/lib/mail/signatureStore";
 
 export const runtime = "nodejs";
 
@@ -36,11 +38,19 @@ export async function POST(request: Request) {
     return NextResponse.json(res, { status: res.ok ? 200 : 422 });
   }
 
-  const [dailyLimit, timeZone] = await Promise.all([
+  const [dailyLimit, timeZone, signature, pool] = await Promise.all([
     getDailySendLimit(),
     getPlainSetting(SETTING_KEYS.timezone, APP_TIMEZONE),
+    getSignature(),
+    loadMailerPool(prisma),
   ]);
-  const res = await sendMessage(prisma, messageId, { mailer: getMailer(), dailyLimit, timeZone });
-  const status = res.ok ? 200 : res.code === "daily_limit" ? 429 : res.code === "not_configured" ? 503 : 422;
+  const res = await sendMessage(prisma, messageId, { mailer: getMailer(), pool, dailyLimit, timeZone, signature });
+  const status = res.ok
+    ? 200
+    : res.code === "daily_limit" || res.code === "mailbox_limit"
+      ? 429
+      : res.code === "not_configured"
+        ? 503
+        : 422;
   return NextResponse.json(res, { status });
 }
