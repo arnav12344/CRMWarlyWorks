@@ -2,6 +2,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { prisma } from "@/lib/db";
 import { lastSyncedAt } from "@/lib/mail/inbox";
 import { readMailConfig } from "@/lib/mail/config";
+import { isSendingConfigured } from "@/lib/mail/mailboxes";
 import { markRepliesSeen } from "@/lib/replies";
 import { RepliesWorkspace } from "./RepliesWorkspace";
 
@@ -58,7 +59,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
       />
       <RepliesWorkspace
         initialTab={params.tab === "followups" ? "followups" : params.tab === "pipeline" ? "pipeline" : "replies"}
-        mailConfigured={readMailConfig() !== null}
+        mailConfigured={await isSendingConfigured(prisma, readMailConfig() !== null)}
         lastSync={lastSync}
         stages={stages.map((s) => ({ id: s.id, name: s.name, isPositive: s.isPositive, isTerminal: s.isTerminal }))}
         replies={inbound.map((m) => ({

@@ -12,6 +12,7 @@ import { countSentToday } from "@/lib/outreach";
 import { getDailySendLimit, loadProviderKeys } from "@/lib/verify/settings";
 import { verificationMode } from "@/lib/verify/service";
 import { readMailConfig } from "@/lib/mail/config";
+import { isSendingConfigured } from "@/lib/mail/mailboxes";
 
 export const dynamic = "force-dynamic";
 
@@ -44,7 +45,7 @@ export default async function HomePage() {
       loadProviderKeys(),
     ]);
 
-  const mailConfigured = readMailConfig() !== null;
+  const mailConfigured = await isSendingConfigured(prisma, readMailConfig() !== null);
   const verifyMode = verificationMode(keys);
 
   const metrics = [
@@ -79,7 +80,7 @@ export default async function HomePage() {
           <Settings2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden />
           <span>
             <span className="font-semibold">Finish setup: </span>
-            {!mailConfigured ? "connect your Gmail so emails can be sent. " : ""}
+            {!mailConfigured ? "add a mailbox in Settings so emails can be sent. " : ""}
             {verifyMode === "disabled" ? "Add your MillionVerifier or ZeroBounce key to verify emails." : ""}
             <span className="ml-1 font-semibold underline">Open Settings</span>
           </span>

@@ -223,6 +223,7 @@ model EmailMessage {
   @@index([sentAt])
   @@index([scheduledFor])
   @@index([parentMessageId])
+  @@index([fromAddress, sentAt])
 }
 
 model Activity {
@@ -287,4 +288,32 @@ model ImportRow {
   createdAt     DateTime    @default(now())
 
   @@index([importBatchId])
+}
+
+/// A sending mailbox (Settings → Mailboxes). Outreach is spread across the
+/// active mailboxes, each with its own daily cap; every follow-up goes out
+/// from the mailbox that sent the first email. Replies are read from each
+/// mailbox over IMAP. The password is stored encrypted (AES-256-GCM).
+model Mailbox {
+  id                String    @id @default(cuid())
+  email             String    @unique
+  fromName          String
+  smtpHost          String
+  smtpPort          Int       @default(465)
+  smtpSecure        Boolean   @default(true)
+  imapHost          String
+  imapPort          Int       @default(993)
+  imapSecure        Boolean   @default(true)
+  /// Login name when it differs from the email address (usually null).
+  username          String?
+  passwordEncrypted String
+  /// Most cold emails this mailbox may send per day (app timezone).
+  dailyLimit        Int       @default(10)
+  active            Boolean   @default(true)
+  /// JSON { uidValidity, lastUid } — where the IMAP reply sync left off.
+  imapState         String?
+  lastSyncedAt      DateTime?
+  lastSyncError     String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 }

@@ -43,6 +43,29 @@ Templates use `{{firstName}}`, `{{orgName}}`, `{{city}}`, `{{title}}`,
 `{{contactType}}` and snippets `{{snippet:Label}}`. Add a fallback with a pipe:
 `{{firstName|there}}` → "Hi there" when a lead (like info@school) has no name.
 
+## Mailboxes (Settings → Mailboxes)
+
+Outreach can be sent from several mailboxes on any host (Spacemail, Zoho,
+Google Workspace…) instead of the single Gmail account above.
+
+- **Add each mailbox** with its SMTP/IMAP server, password (encrypted at rest
+  with `APP_ENCRYPTION_KEY`) and its own **emails per day** limit. Defaults are
+  Spacemail's (`mail.spacemail.com`, SMTP 465 / IMAP 993, SSL) and 10 a day.
+  Use **Test** to check the IMAP login and send a test email to the mailbox.
+- **Who sends what:** a new contact gets the active mailbox with the fewest
+  sends today that is under its limit. Everyone keeps hearing from the same
+  mailbox for the whole thread; if it is paused or at its limit, their email
+  waits instead of switching sender. The overall daily limit still applies.
+- **Replies** are read from every mailbox over IMAP, least recently checked
+  first, as many as fit in each 10-minute tick.
+- **Send sequences automatically** (Settings → Sending limit): when on, due
+  sequence emails go out without clicking Send, about one per mailbox per tick,
+  on weekdays 09:00–17:00 in the Settings timezone. Replies, bounces and
+  opt-outs still stop a sequence. Off (default) = they wait in Ready to send.
+- The Gmail env vars are now optional; they are used only when no mailbox is
+  active. Migration: `prisma/migrations/20261214000000_mailboxes` (run
+  `npm run db:migrate` against production before deploying).
+
 ---
 
 ## Environment variables

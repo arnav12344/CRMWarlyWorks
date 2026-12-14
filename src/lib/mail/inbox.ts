@@ -1,5 +1,6 @@
 /**
- * Gmail inbox sync over IMAP (imap.gmail.com:993, same App Password as SMTP).
+ * Inbox sync over IMAP for every sending mailbox (Settings → Mailboxes) and the
+ * original env-configured Gmail account (imap.gmail.com:993, App Password).
  *
  * Reads INBOX messages newer than the last UID we processed (stored in the
  * `imap_state` Setting), parses them, and hands them to `processInbound`.
@@ -14,6 +15,7 @@ import { ImapFlow } from "imapflow";
 import { simpleParser, type ParsedMail } from "mailparser";
 import type { PrismaClient } from "@prisma/client";
 import { readMailConfig, ownAddresses } from "./config";
+import { listMailboxes, mailboxCredentials } from "./mailboxes";
 import { processInbound, type InboundMail, type ProcessSummary } from "./inbound";
 import { getPlainSetting, saveSetting, SETTING_KEYS } from "../verify/settings";
 
@@ -88,23 +90,35 @@ export async function lastSyncedAt(): Promise<string | null> {
   return v || null;
 }
 
-export async function syncInbox(
-  db: PrismaClient,
-  opts: { deadlineMs?: number; now?: Date } = {}
-): Promise<SyncResult> {
-  const cfg = readMailConfig();
-  if (!cfg) {
-    return { ok: false, configured: false, fetched: 0, more: false, ...emptySummary(), error: "Email not connected." };
-  }
-  const started = Date.now();
-  const deadline = started + (opts.deadlineMs ?? 4500);
-  const now = opts.now ?? new Date();
+/** IMAP login for one inbox. */
+export interface ImapConnection {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+}
 
+interface InboxFetch {
+  mails: InboundMail[];
+  uidValidity: string;
+  lastUid: number;
+  more: boolean;
+  error?: string;
+}
+
+/** Fetch new INBOX messages from one account, resuming after `state`. */
+async function fetchNewMail(
+  conn: ImapConnection,
+  state: ImapState | null,
+  deadline: number,
+  now: Date
+): Promise<InboxFetch> {
   const client = new ImapFlow({
-    host: "imap.gmail.com",
-    port: 993,
-    secure: true,
-    auth: { user: cfg.user, pass: cfg.appPassword },
+    host: conn.host,
+    port: conn.port,
+    secure: conn.secure,
+    auth: { user: conn.user, pass: conn.pass },
     logger: false,
     connectionTimeout: 7000,
     greetingTimeout: 7000,
@@ -114,7 +128,6 @@ export async function syncInbox(
   const mails: InboundMail[] = [];
   let maxUid = 0;
   let more = false;
-  let state: ImapState | null = null;
   let uidValidity = "";
 
   try {
@@ -123,7 +136,6 @@ export async function syncInbox(
     try {
       const box = client.mailbox;
       uidValidity = box ? String(box.uidValidity) : "";
-      state = await loadState();
 
       let uids: number[] = [];
       if (!state || state.uidValidity !== uidValidity) {
@@ -162,7 +174,7 @@ export async function syncInbox(
             const raw = big ? msg.headers : msg.source;
             if (raw) {
               const inbound = toInboundMail(await simpleParser(raw), now);
-              if (big) inbound.text = "(Large message — open it in Gmail to read the full text.)";
+              if (big) inbound.text = "(Large message — open it in your mail app to read the full text.)";
               mails.push(inbound);
             }
           }
@@ -179,17 +191,111 @@ export async function syncInbox(
     } catch {
       /* ignore */
     }
-    const message = err instanceof Error ? err.message : String(err);
-    // Still process whatever we fetched before the failure.
-    const partial = mails.length ? await processInbound(db, mails, { ownAddresses: ownAddresses(cfg) }) : emptySummary();
-    return { ok: false, configured: true, fetched: mails.length, more: true, ...partial, error: message };
+    const lastUid = Math.max(state?.uidValidity === uidValidity ? state.lastUid : 0, maxUid);
+    return { mails, uidValidity, lastUid, more: true, error: err instanceof Error ? err.message : String(err) };
   }
 
-  const summary = await processInbound(db, mails, { ownAddresses: ownAddresses(cfg) });
-
   const lastUid = Math.max(state?.uidValidity === uidValidity ? state.lastUid : 0, maxUid);
-  await saveSetting(SETTING_KEYS.imapState, JSON.stringify({ uidValidity, lastUid }));
-  await saveSetting(SETTING_KEYS.imapLastSync, new Date().toISOString());
+  return { mails, uidValidity, lastUid, more };
+}
 
-  return { ok: true, configured: true, fetched: mails.length, more, ...summary };
+function parseState(raw: string | null | undefined): ImapState | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as ImapState;
+  } catch {
+    return null;
+  }
+}
+
+function addSummary(into: ProcessSummary, add: ProcessSummary): void {
+  for (const k of Object.keys(into) as (keyof ProcessSummary)[]) into[k] += add[k];
+}
+
+/**
+ * Read replies, bounces and opt-outs from every mailbox in Settings →
+ * Mailboxes (least recently synced first, until the time budget runs out),
+ * plus the original env-configured Gmail account if it is still set.
+ */
+export async function syncInbox(
+  db: PrismaClient,
+  opts: { deadlineMs?: number; now?: Date } = {}
+): Promise<SyncResult & { mailboxes?: Array<{ email: string; fetched: number; error?: string }> }> {
+  const cfg = readMailConfig();
+  const rows = (await listMailboxes(db))
+    .filter((r) => mailboxCredentials(r))
+    .sort((a, b) => (a.lastSyncedAt ? new Date(a.lastSyncedAt).getTime() : 0) - (b.lastSyncedAt ? new Date(b.lastSyncedAt).getTime() : 0));
+
+  if (!cfg && rows.length === 0) {
+    return { ok: false, configured: false, fetched: 0, more: false, ...emptySummary(), error: "No mailbox connected." };
+  }
+
+  const started = Date.now();
+  const deadline = started + (opts.deadlineMs ?? 4500);
+  const now = opts.now ?? new Date();
+  const own = Array.from(new Set([...ownAddresses(cfg), ...rows.map((r) => r.email.toLowerCase())]));
+
+  const summary = emptySummary();
+  let fetched = 0;
+  let more = false;
+  const errors: string[] = [];
+  const perMailbox: Array<{ email: string; fetched: number; error?: string }> = [];
+
+  for (const row of rows) {
+    if (Date.now() > deadline) {
+      more = true;
+      break;
+    }
+    const creds = mailboxCredentials(row)!;
+    const res = await fetchNewMail(
+      { host: row.imapHost, port: row.imapPort, secure: row.imapSecure, user: creds.user, pass: creds.pass },
+      parseState(row.imapState),
+      deadline,
+      now
+    );
+    if (res.mails.length) addSummary(summary, await processInbound(db, res.mails, { ownAddresses: own }));
+    fetched += res.mails.length;
+    more = more || res.more;
+    if (res.error) errors.push(`${row.email}: ${res.error}`);
+    await db.mailbox.update({
+      where: { id: row.id },
+      data: {
+        ...(res.uidValidity ? { imapState: JSON.stringify({ uidValidity: res.uidValidity, lastUid: res.lastUid }) } : {}),
+        lastSyncedAt: new Date(),
+        lastSyncError: res.error ?? null,
+      },
+    });
+    perMailbox.push({ email: row.email, fetched: res.mails.length, ...(res.error ? { error: res.error } : {}) });
+  }
+
+  // The original Gmail account (env vars), if still configured.
+  if (cfg && Date.now() <= deadline) {
+    const res = await fetchNewMail(
+      { host: "imap.gmail.com", port: 993, secure: true, user: cfg.user, pass: cfg.appPassword },
+      await loadState(),
+      deadline,
+      now
+    );
+    if (res.mails.length) addSummary(summary, await processInbound(db, res.mails, { ownAddresses: own }));
+    fetched += res.mails.length;
+    more = more || res.more;
+    if (res.error) errors.push(`${cfg.user}: ${res.error}`);
+    if (res.uidValidity) {
+      await saveSetting(SETTING_KEYS.imapState, JSON.stringify({ uidValidity: res.uidValidity, lastUid: res.lastUid }));
+    }
+    perMailbox.push({ email: cfg.user, fetched: res.mails.length, ...(res.error ? { error: res.error } : {}) });
+  } else if (cfg) {
+    more = true;
+  }
+
+  await saveSetting(SETTING_KEYS.imapLastSync, new Date().toISOString());
+  return {
+    ok: errors.length === 0,
+    configured: true,
+    fetched,
+    more,
+    ...summary,
+    ...(errors.length ? { error: errors.join("; ") } : {}),
+    mailboxes: perMailbox,
+  };
 }
